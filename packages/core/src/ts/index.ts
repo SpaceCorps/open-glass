@@ -58,15 +58,36 @@ export const DEFAULT_OPTICAL_PARAMS: Required<OpticalParams> = {
   ior: 1.52,
   blurRadius: 16,
   dispersion: 0.04,
-  rimPower: 3.5,
+  // Sets the *width* of the lit rim, not just its falloff: the Fresnel term is
+  // `(1 - normal_z)^rimPower` over a bevel whose normal sweeps a quarter circle.
+  rimPower: 2.0,
   sheenIntensity: 0.75,
-  lightAngle: Math.PI / 4,
+  lightAngle: Math.PI / 2, // straight up: macOS lights its glass from above
   roughness: 0.03,
-  // The `saturate(180%)` every CSS fallback literal uses, so the handover to the GPU composite does
-  // not visibly drain the colour out of the backdrop.
-  saturation: 1.8,
-  tintColor: [1.0, 1.0, 1.0, 0.12],
+  // Deliberately *not* the `saturate(180%)` of the CSS fallback. Real glass transmits the backdrop's
+  // colour; it does not amplify it. Mirrors `OpticalParams::default()` in `optical/physics.rs`,
+  // which carries the reference measurement this is calibrated against.
+  saturation: 1.12,
+  tintColor: [0.96, 0.98, 1.0, 0.05],
 };
+
+/**
+ * Device pixels per CSS pixel to render the glass layer at.
+ *
+ * Capped at 2. The backing store's cost is quadratic in this, and a 3x phone display resolves the
+ * bevel and the rim hairline just as well at 2x as at 3x. Falls back to 1 wherever
+ * `devicePixelRatio` is unavailable (Node, jsdom), which keeps every non-browser caller on the
+ * one-to-one mapping it had before.
+ */
+export const MAX_PIXEL_RATIO = 2;
+
+export function resolvePixelRatio(requested?: number): number {
+  const fromWindow = typeof window !== "undefined" ? window.devicePixelRatio : undefined;
+  // An explicit zero/NaN check, not `??`: a mocked window can report 0, which is defined.
+  const candidate =
+    requested && requested > 0 ? requested : fromWindow && fromWindow > 0 ? fromWindow : 1;
+  return Math.min(candidate, MAX_PIXEL_RATIO);
+}
 
 let wasmEngineLoaded = false;
 
@@ -207,10 +228,19 @@ class GlassEngineImpl implements GlassEngine {
   // wrote pixels into a texture that was allocated, uploaded to and deleted without being drawn, which
   // made a failed Rust upload look survivable. Removed rather than kept as a decorative no-op.
   private bgTextureWebGPU: unknown = null;
-
-  constructor(canvas: HTMLCanvasElement, backend: "webgpu" | "webgl2") {
+  /**
+   * Device pixels per CSS pixel for the canvas backing store.
+   *
+   * Without this the drawing buffer was sized in CSS pixels, so on any retina display the entire
+   * glass layer rendered at half resolution and was upscaled by the compositor — the rim highlight
+   * and the bevel, both only a few pixels wide, blurred into a soft grey band. Capped at 2: beyond
+   * that the cost is quadratic and the bevel is already comfortably resolved.
+   */
+  private pixelRatio = 1;
+  constructor(canvas: HTMLCanvasElement, backend: "webgpu" | "webgl2", pixelRatio?: number) {
     this.canvas = canvas;
     this.backend = backend;
+    this.pixelRatio = resolvePixelRatio(pixelRatio);
     this.initContext();
     this.initWasm();
   }
@@ -252,19 +282,46 @@ class GlassEngineImpl implements GlassEngine {
     }
   }
 
+  /**
+   * Size the canvas from a CSS-pixel box.
+   *
+   * The backing store is `pixelRatio` times larger, while the CSS box stays as laid out. Every
+   * geometry input the renderer takes — quad rects, the backdrop placement — is in CSS pixels, and
+   * `run_composite_pass` scales them by the drawing buffer's own dimensions, so nothing downstream
+   * needs to know the ratio.
+   */
   resize(width: number, height: number): void {
     if (this.destroyed) return;
-    this.canvas.width = width;
-    this.canvas.height = height;
+    const deviceWidth = Math.max(1, Math.round(width * this.pixelRatio));
+    const deviceHeight = Math.max(1, Math.round(height * this.pixelRatio));
+    this.canvas.width = deviceWidth;
+    this.canvas.height = deviceHeight;
     if (this.glContext) {
-      this.glContext.viewport(0, 0, width, height);
+      this.glContext.viewport(0, 0, deviceWidth, deviceHeight);
     }
     if (this.wasmEngine) {
       try {
-        this.wasmEngine.resize(width, height);
+        this.wasmEngine.resize(deviceWidth, deviceHeight);
       } catch {
         // ignore
       }
+    }
+  }
+
+  setBackdropPlacement(x: number, y: number, width: number, height: number): void {
+    if (this.destroyed || !this.wasmEngine) return;
+    try {
+      // Scaled into device pixels, the space the renderer's own width/height live in. Passing CSS
+      // pixels would place the backdrop at 1/pixelRatio of its true size on a retina display.
+      this.wasmEngine.set_backdrop_placement(
+        x * this.pixelRatio,
+        y * this.pixelRatio,
+        width * this.pixelRatio,
+        height * this.pixelRatio,
+      );
+    } catch {
+      // An older wasm binary without the export: the composite falls back to treating the backdrop
+      // as full-canvas, which is what it did before this existed.
     }
   }
 
@@ -284,14 +341,18 @@ class GlassEngineImpl implements GlassEngine {
           // saturation into a tint channel — so `packages/core/tests/webgl2_browser.rs`'s
           // `the_saturation_term_reaches_the_composite` and `engine.test.ts`' argument-order
           // assertion both pin it.
+          // CSS pixels in, device pixels out: the renderer measures everything against the drawing
+          // buffer. `cornerRadius` scales with them, or the bevel would be a different physical
+          // width on a retina display than on a standard one.
+          const scale = this.pixelRatio;
           this.wasmEngine.add_quad(
-            quad.x,
-            quad.y,
-            quad.width,
-            quad.height,
-            quad.cornerRadius,
+            quad.x * scale,
+            quad.y * scale,
+            quad.width * scale,
+            quad.height * scale,
+            quad.cornerRadius * scale,
             optical.ior,
-            optical.blurRadius,
+            optical.blurRadius * scale,
             optical.dispersion,
             optical.rimPower,
             optical.sheenIntensity,
@@ -502,7 +563,7 @@ export async function createGlassEngine(
     );
   }
 
-  const engine = new GlassEngineImpl(canvas, backend);
+  const engine = new GlassEngineImpl(canvas, backend, config.pixelRatio);
 
   // An explicit zero check, not `??`: an unlaid-out canvas reports clientWidth 0, which is a
   // perfectly defined number, so `??` would never fire and the engine would start 0x0.

@@ -248,6 +248,18 @@ export const GlassProvider: React.FC<GlassProviderProps> = ({
           .capture()
           .then((captured) => {
             if (captured && engine) {
+              // Placement before upload, so the renderer never has a frame where a new raster is
+              // being sampled against the previous one's rect.
+              const rect = pipeline.lastCaptureRect;
+              if (rect) {
+                const containerRect = containerRef.current?.getBoundingClientRect();
+                engine.setBackdropPlacement?.(
+                  rect.x - (containerRect?.left ?? 0),
+                  rect.y - (containerRect?.top ?? 0),
+                  rect.width,
+                  rect.height,
+                );
+              }
               engine.updateBackgroundSource(captured);
               setHasBackgroundSource(true);
             }

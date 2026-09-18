@@ -49,6 +49,8 @@ struct BlurUniforms {
 /// Cached uniform locations for [`COMPOSITE_FRAGMENT_SHADER`].
 struct CompositeUniforms {
     blurred_texture: Option<WebGlUniformLocation>,
+    sharp_texture: Option<WebGlUniformLocation>,
+    backdrop_rect: Option<WebGlUniformLocation>,
     resolution: Option<WebGlUniformLocation>,
     glass_bounds: Option<WebGlUniformLocation>,
     corner_radius: Option<WebGlUniformLocation>,
@@ -87,6 +89,14 @@ pub struct WebGl2Renderer {
     /// in [`Self::create_background_texture`] deliberately does not count: see
     /// [`GlassRenderer::has_real_background`].
     has_real_background: bool,
+    /// Where the uploaded backdrop sits on the canvas, as DOM pixels `x, y, width, height`, or
+    /// `None` for "covers the whole canvas" — which is what a viewport-sized backdrop wants and what
+    /// every test in this repo uploads.
+    ///
+    /// Kept in pixels rather than pre-normalized UV so a resize cannot silently invalidate it: the
+    /// canvas dimensions it is normalized against are read at draw time, from the same fields the
+    /// rest of the composite pass uses.
+    backdrop_placement: Option<[f32; 4]>,
     mip_chain: Vec<MipLevel>,
 }
 
@@ -130,6 +140,24 @@ fn normalized_glass_bounds(quad: &GlassQuad, width: u32, height: u32) -> [f32; 4
         quad.width / w,
         quad.height / h,
     ]
+}
+
+/// A DOM-space backdrop rect in canvas UV, as the composite's `u_backdrop_rect` expects it.
+///
+/// Shares [`normalized_glass_bounds`]' DOM-to-UV Y flip — the backdrop texture is uploaded with
+/// `UNPACK_FLIP_Y_WEBGL`, so it lives in the same bottom-up space the quad bounds do. A degenerate
+/// rect falls back to the whole canvas rather than producing a divide-by-zero in `to_backdrop`.
+fn normalized_backdrop_rect(placement: Option<[f32; 4]>, canvas_w: u32, canvas_h: u32) -> [f32; 4] {
+    const FULL_CANVAS: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    let Some([x, y, width, height]) = placement else {
+        return FULL_CANVAS;
+    };
+    if !(width > 0.0 && height > 0.0) {
+        return FULL_CANVAS;
+    }
+    let w = canvas_w.max(1) as f32;
+    let h = canvas_h.max(1) as f32;
+    [x / w, (h - y - height) / h, width / w, height / h]
 }
 
 /// Compile a single shader stage, surfacing the driver's info log on failure.
@@ -288,6 +316,8 @@ impl WebGl2Renderer {
         };
         let composite_uniforms = CompositeUniforms {
             blurred_texture: gl.get_uniform_location(&composite_program, "u_blurred_texture"),
+            sharp_texture: gl.get_uniform_location(&composite_program, "u_sharp_texture"),
+            backdrop_rect: gl.get_uniform_location(&composite_program, "u_backdrop_rect"),
             resolution: gl.get_uniform_location(&composite_program, "u_resolution"),
             glass_bounds: gl.get_uniform_location(&composite_program, "u_glass_bounds"),
             corner_radius: gl.get_uniform_location(&composite_program, "u_corner_radius"),
@@ -318,6 +348,7 @@ impl WebGl2Renderer {
             quad_buffer,
             background_texture,
             has_real_background: false,
+            backdrop_placement: None,
             mip_chain,
         })
     }
@@ -501,9 +532,24 @@ impl WebGl2Renderer {
         if let Some(level) = self.mip_chain.first() {
             gl.bind_texture(Gl::TEXTURE_2D, Some(&level.texture));
         }
+        // The unblurred backdrop on its own unit. The composite mixes it in over the bevel, where a
+        // lens compresses a thin slice of the scene rather than smearing it — sampling the blurred
+        // chain there gives a grey halo instead of a crisp bent edge.
+        gl.active_texture(Gl::TEXTURE1);
+        gl.bind_texture(Gl::TEXTURE_2D, Some(&self.background_texture));
 
         let uniforms = &self.composite_uniforms;
         gl.uniform1i(uniforms.blurred_texture.as_ref(), 0);
+        gl.uniform1i(uniforms.sharp_texture.as_ref(), 1);
+        let backdrop_rect =
+            normalized_backdrop_rect(self.backdrop_placement, self.width, self.height);
+        gl.uniform4f(
+            uniforms.backdrop_rect.as_ref(),
+            backdrop_rect[0],
+            backdrop_rect[1],
+            backdrop_rect[2],
+            backdrop_rect[3],
+        );
         gl.uniform2f(
             uniforms.resolution.as_ref(),
             self.width as f32,
@@ -542,6 +588,8 @@ impl WebGl2Renderer {
         }
 
         gl.disable(Gl::BLEND);
+        // Leave unit 0 current: every other pass in this renderer assumes it without re-selecting.
+        gl.active_texture(Gl::TEXTURE0);
     }
 }
 
@@ -592,6 +640,10 @@ impl GlassRenderer for WebGl2Renderer {
 
     fn has_real_background(&self) -> bool {
         self.has_real_background
+    }
+
+    fn set_backdrop_placement(&mut self, x: f32, y: f32, width: f32, height: f32) {
+        self.backdrop_placement = Some([x, y, width, height]);
     }
 
     fn set_background_from_canvas(&mut self, canvas: &HtmlCanvasElement) -> Result<(), String> {
@@ -679,6 +731,8 @@ mod tests {
         assert!(COMPOSITE_FRAGMENT_SHADER.contains("in vec2 v_uv;"));
         for uniform in [
             "u_blurred_texture",
+            "u_sharp_texture",
+            "u_backdrop_rect",
             "u_resolution",
             "u_glass_bounds",
             "u_corner_radius",
@@ -812,6 +866,50 @@ mod tests {
         assert!((bounds[3] - 0.1).abs() < 1e-6);
         // The top edge in UV space is the bottom edge in DOM space.
         assert!(bounds[1] + bounds[3] > 0.5, "quad landed in the lower half");
+    }
+
+    #[test]
+    fn test_normalized_backdrop_rect_defaults_to_the_whole_canvas() {
+        // Nothing uploaded a placement: the backdrop is assumed to cover the canvas, which is what
+        // every test in this repo uploads and what the renderer did before placement existed.
+        assert_eq!(
+            normalized_backdrop_rect(None, 800, 400),
+            [0.0, 0.0, 1.0, 1.0]
+        );
+        // A degenerate rect must not reach `to_backdrop`'s divide.
+        assert_eq!(
+            normalized_backdrop_rect(Some([10.0, 10.0, 0.0, 50.0]), 800, 400),
+            [0.0, 0.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            normalized_backdrop_rect(Some([10.0, 10.0, 50.0, -1.0]), 800, 400),
+            [0.0, 0.0, 1.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn test_normalized_backdrop_rect_shares_the_glass_bounds_flip() {
+        // The backdrop texture is uploaded with UNPACK_FLIP_Y_WEBGL, so it lives in the same
+        // bottom-up space as the quad bounds: the two must agree, or a panel samples the mirror
+        // image of what sits beneath it. Same numbers as
+        // `test_normalized_glass_bounds_flips_dom_y_to_uv_y`, asserted against the other function.
+        let rect = normalized_backdrop_rect(Some([100.0, 50.0, 400.0, 200.0]), 800, 400);
+        assert_eq!(rect, [0.125, 0.375, 0.5, 0.5]);
+
+        let quad = GlassQuad {
+            x: 100.0,
+            y: 50.0,
+            width: 400.0,
+            height: 200.0,
+            ..GlassQuad::default()
+        };
+        assert_eq!(rect, normalized_glass_bounds(&quad, 800, 400));
+    }
+
+    #[test]
+    fn test_normalized_backdrop_rect_guards_a_zero_canvas() {
+        let rect = normalized_backdrop_rect(Some([0.0, 0.0, 10.0, 10.0]), 0, 0);
+        assert!(rect.iter().all(|value| value.is_finite()));
     }
 
     #[test]

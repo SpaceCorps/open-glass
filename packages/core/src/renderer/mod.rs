@@ -56,6 +56,16 @@ pub trait GlassRenderer {
         false
     }
 
+    /// Record where the backdrop raster sits on the canvas, in DOM pixels relative to the canvas
+    /// origin.
+    ///
+    /// The capture pipeline rasterizes a single DOM element, so its texture covers that element's
+    /// rect and not the whole canvas. Without this the composite sampled it with raw canvas UVs,
+    /// stretching an arbitrary sub-region of the page across every panel — the glass showed content
+    /// that was not behind it, at the wrong scale. The default is a no-op so a backend that does not
+    /// track placement keeps treating the backdrop as full-canvas.
+    fn set_backdrop_placement(&mut self, _x: f32, _y: f32, _width: f32, _height: f32) {}
+
     /// Upload a rasterized DOM backdrop from an `HTMLCanvasElement` into the background texture.
     fn set_background_from_canvas(
         &mut self,

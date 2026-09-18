@@ -61,6 +61,17 @@ impl WasmGlassEngine {
         self.renderer.has_real_background()
     }
 
+    /// Record where the backdrop raster sits on the canvas, in DOM pixels relative to the canvas
+    /// origin.
+    ///
+    /// The capture rasterizes one DOM element, so its texture covers that element's rect rather than
+    /// the whole canvas; without this the composite stretches an arbitrary sub-region of the page
+    /// across every panel. Call it alongside each `set_background_from_*`.
+    #[wasm_bindgen]
+    pub fn set_backdrop_placement(&mut self, x: f32, y: f32, width: f32, height: f32) {
+        self.renderer.set_backdrop_placement(x, y, width, height);
+    }
+
     /// Upload a rasterized DOM backdrop from an `HTMLCanvasElement` into the background texture.
     #[wasm_bindgen]
     pub fn set_background_from_canvas(&mut self, canvas: HtmlCanvasElement) -> Result<(), JsValue> {
