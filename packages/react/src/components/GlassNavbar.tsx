@@ -2,6 +2,7 @@ import React, { forwardRef, useContext, type HTMLAttributes, type ReactNode } fr
 import type { OpticalParams } from "@open-glass/core";
 import { GlassContext } from "../context/GlassContext";
 import { useGlassElement } from "../hooks/useGlassElement";
+import { glassBorder, sheenWhite } from "./surfaceStyles";
 
 export interface GlassNavbarProps extends HTMLAttributes<HTMLElement> {
   children?: ReactNode;
@@ -43,8 +44,8 @@ export const GlassNavbar = forwardRef<HTMLElement, GlassNavbarProps>(
           alignItems: "center",
           justifyContent: "space-between",
           padding: "0.875rem 2rem",
-          borderBottom: "1px solid rgba(255, 255, 255, 0.25)",
-          background: isRenderReady ? "rgba(255, 255, 255, 0.03)" : "rgba(255, 255, 255, 0.14)",
+          borderBottom: glassBorder(isRenderReady, 0.25),
+          background: isRenderReady ? "rgba(255, 255, 255, 0.015)" : "rgba(255, 255, 255, 0.14)",
           backdropFilter: isRenderReady ? "none" : cssBackdrop,
           WebkitBackdropFilter: isRenderReady ? "none" : cssBackdrop,
           boxShadow: "0 4px 20px rgba(0, 0, 0, 0.08)",
@@ -57,8 +58,7 @@ export const GlassNavbar = forwardRef<HTMLElement, GlassNavbarProps>(
             position: "absolute",
             inset: 0,
             pointerEvents: "none",
-            background:
-              "linear-gradient(180deg, rgba(255,255,255,0.3) 0%, rgba(255,255,255,0.02) 100%)",
+            background: `linear-gradient(180deg, ${sheenWhite(isRenderReady, 0.3)} 0%, ${sheenWhite(isRenderReady, 0.02)} 100%)`,
           }}
         />
         <div

@@ -3,6 +3,7 @@ import type { OpticalParams } from "@open-glass/core";
 import { GlassContext } from "../context/GlassContext";
 import { useGlassElement } from "../hooks/useGlassElement";
 import { GLASS_Z_SURFACE } from "../layers";
+import { glassBorder, sheenWhite } from "./surfaceStyles";
 
 export interface GlassCardProps extends HTMLAttributes<HTMLDivElement> {
   children?: ReactNode;
@@ -63,8 +64,8 @@ export const GlassCard = forwardRef<HTMLDivElement, GlassCardProps>(
           position: "relative",
           zIndex: GLASS_Z_SURFACE,
           borderRadius: `${cornerRadius}px`,
-          border: "1px solid rgba(255, 255, 255, 0.28)",
-          background: isRenderReady ? "rgba(255, 255, 255, 0.03)" : "rgba(255, 255, 255, 0.15)",
+          border: glassBorder(isRenderReady, 0.28),
+          background: isRenderReady ? "rgba(255, 255, 255, 0.015)" : "rgba(255, 255, 255, 0.15)",
           backdropFilter: isRenderReady ? "none" : "blur(20px)",
           WebkitBackdropFilter: isRenderReady ? "none" : "blur(20px)",
           overflow: "hidden",
@@ -80,8 +81,7 @@ export const GlassCard = forwardRef<HTMLDivElement, GlassCardProps>(
             inset: 0,
             pointerEvents: "none",
             borderRadius: `${cornerRadius}px`,
-            background:
-              "linear-gradient(135deg, rgba(255,255,255,0.4) 0%, rgba(255,255,255,0.05) 50%, rgba(255,255,255,0.2) 100%)",
+            background: `linear-gradient(135deg, ${sheenWhite(isRenderReady, 0.4)} 0%, ${sheenWhite(isRenderReady, 0.05)} 50%, ${sheenWhite(isRenderReady, 0.2)} 100%)`,
             mixBlendMode: "overlay",
           }}
         />

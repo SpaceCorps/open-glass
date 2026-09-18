@@ -12,6 +12,7 @@ import { useGlassElement } from "../hooks/useGlassElement";
 import { GLASS_Z_SURFACE } from "../layers";
 
 import { useParallaxTilt } from "../hooks/useParallaxTilt";
+import { glassBorder, sheenWhite } from "./surfaceStyles";
 
 export interface GlassWindowProps extends HTMLAttributes<HTMLDivElement> {
   title?: string;
@@ -112,9 +113,12 @@ export const GlassWindow = forwardRef<HTMLDivElement, GlassWindowProps>(
 
     const fresnelAngle = Math.atan2(normalizedY, normalizedX) * (180 / Math.PI) + 90;
 
+    // Attenuated once the composite is live: the shader already lights the bevel from the real
+    // surface normal, and this gradient at full strength is a second light model washing the whole
+    // panel white. See `GPU_SHEEN_SCALE`.
     const specularBackground = shouldEnableFresnel
-      ? `radial-gradient(circle at ${50 + normalizedX * 40}% ${50 + normalizedY * 40}%, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0.12) 35%, transparent 70%), linear-gradient(${fresnelAngle}deg, rgba(255, 255, 255, 0.4) 0%, rgba(255, 255, 255, 0.05) 25%, transparent 100%)`
-      : "linear-gradient(180deg, rgba(255,255,255,0.45) 0%, rgba(255,255,255,0.05) 15%, transparent 100%)";
+      ? `radial-gradient(circle at ${50 + normalizedX * 40}% ${50 + normalizedY * 40}%, ${sheenWhite(isRenderReady, 0.45)} 0%, ${sheenWhite(isRenderReady, 0.12)} 35%, transparent 70%), linear-gradient(${fresnelAngle}deg, ${sheenWhite(isRenderReady, 0.4)} 0%, ${sheenWhite(isRenderReady, 0.05)} 25%, transparent 100%)`
+      : `linear-gradient(180deg, ${sheenWhite(isRenderReady, 0.45)} 0%, ${sheenWhite(isRenderReady, 0.05)} 15%, transparent 100%)`;
 
     const transform3d = isParallaxActive
       ? `perspective(1000px) rotateX(${tiltX}deg) rotateY(${tiltY}deg)`
@@ -159,20 +163,29 @@ export const GlassWindow = forwardRef<HTMLDivElement, GlassWindowProps>(
           borderRadius: `${cornerRadius}px`,
           border:
             variant === "visionos"
-              ? "1.5px solid rgba(255, 255, 255, 0.45)"
-              : "1px solid rgba(255, 255, 255, 0.3)",
+              ? glassBorder(isRenderReady, 0.45, 1.5)
+              : glassBorder(isRenderReady, 0.3),
+          // Near-nothing on the GPU path. The composite's own tint is the panel's body colour; any
+          // CSS fill on top of it is pure opacity loss, and `0.05` of near-white was enough to lift
+          // a saturated backdrop visibly toward grey.
           background: isRenderReady
             ? variant === "visionos"
-              ? "rgba(255, 255, 255, 0.04)"
-              : "rgba(240, 240, 245, 0.05)"
+              ? "rgba(255, 255, 255, 0.015)"
+              : "rgba(240, 240, 245, 0.02)"
             : variant === "visionos"
               ? "rgba(255, 255, 255, 0.18)"
               : "rgba(240, 240, 245, 0.22)",
           backdropFilter: isRenderReady ? "none" : "blur(32px) saturate(180%)",
           WebkitBackdropFilter: isRenderReady ? "none" : "blur(32px) saturate(180%)",
+          // The drop shadow is what makes a panel read as floating *above* the desktop rather than
+          // etched into it, and macOS leans on it hard — it survives the GPU path untouched. Only
+          // the visionOS outer *glow* is dropped there: that is a light term, and the shader's rim
+          // now supplies it from the actual geometry.
           boxShadow:
             variant === "visionos"
-              ? "0 30px 80px rgba(0, 0, 0, 0.35), 0 0 40px rgba(255, 255, 255, 0.15)"
+              ? isRenderReady
+                ? "0 30px 80px rgba(0, 0, 0, 0.35)"
+                : "0 30px 80px rgba(0, 0, 0, 0.35), 0 0 40px rgba(255, 255, 255, 0.15)"
               : "0 20px 50px rgba(0, 0, 0, 0.18), 0 1px 4px rgba(0, 0, 0, 0.08)",
           overflow: "hidden",
           display: "flex",
@@ -210,7 +223,7 @@ export const GlassWindow = forwardRef<HTMLDivElement, GlassWindowProps>(
             display: "flex",
             alignItems: "center",
             padding: "0.75rem 1rem",
-            borderBottom: "1px solid rgba(255, 255, 255, 0.15)",
+            borderBottom: glassBorder(isRenderReady, 0.15).replace("solid", "solid"),
             userSelect: "none",
             cursor: "grab",
             transform: isParallaxActive ? `translateZ(${depth * 0.7}px)` : undefined,

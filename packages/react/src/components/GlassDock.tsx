@@ -8,6 +8,7 @@ import React, {
 import type { OpticalParams } from "@open-glass/core";
 import { GlassContext } from "../context/GlassContext";
 import { useGlassElement } from "../hooks/useGlassElement";
+import { glassBorder, sheenWhite } from "./surfaceStyles";
 
 export interface GlassDockItem {
   id: string;
@@ -59,8 +60,8 @@ export const GlassDock = forwardRef<HTMLDivElement, GlassDockProps>(
           gap: "12px",
           padding: "10px 16px",
           borderRadius: `${cornerRadius}px`,
-          border: "1px solid rgba(255, 255, 255, 0.35)",
-          background: isRenderReady ? "rgba(255, 255, 255, 0.04)" : "rgba(255, 255, 255, 0.16)",
+          border: glassBorder(isRenderReady, 0.35),
+          background: isRenderReady ? "rgba(255, 255, 255, 0.015)" : "rgba(255, 255, 255, 0.16)",
           backdropFilter: isRenderReady ? "none" : cssBackdrop,
           WebkitBackdropFilter: isRenderReady ? "none" : cssBackdrop,
           boxShadow: "0 20px 50px rgba(0, 0, 0, 0.25), 0 1px 3px rgba(0, 0, 0, 0.1)",
@@ -76,8 +77,7 @@ export const GlassDock = forwardRef<HTMLDivElement, GlassDockProps>(
             inset: 0,
             borderRadius: `${cornerRadius}px`,
             pointerEvents: "none",
-            background:
-              "linear-gradient(180deg, rgba(255,255,255,0.4) 0%, rgba(255,255,255,0.05) 50%, rgba(255,255,255,0.15) 100%)",
+            background: `linear-gradient(180deg, ${sheenWhite(isRenderReady, 0.4)} 0%, ${sheenWhite(isRenderReady, 0.05)} 50%, ${sheenWhite(isRenderReady, 0.15)} 100%)`,
           }}
         />
 

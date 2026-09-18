@@ -43,6 +43,22 @@ const dockItems = [
   { id: "terminal", label: "Terminal", icon: <span>💻</span> },
 ];
 
+/**
+ * The alpha of an `rgba(...)` CSS colour.
+ *
+ * The handover tests care that the GPU path leaves *far less* CSS fill on the panel than the
+ * fallback does, not about the exact literal — pinning the literal made every retune of the look a
+ * test failure that said nothing about whether the handover still worked.
+ */
+function cssAlpha(color: string): number {
+  const match = /rgba?\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*(?:,\s*([\d.]+)\s*)?\)/.exec(color);
+  if (!match) throw new Error(`not an rgb(a) colour: ${color}`);
+  return match[1] === undefined ? 1 : Number(match[1]);
+}
+
+/** The GPU path must leave at most this fraction of the CSS fallback's fill on a panel. */
+const GPU_FILL_CEILING = 0.25;
+
 describe("Open Glass React Components", () => {
   it("renders GlassCard with custom elevation and children", () => {
     render(
@@ -398,10 +414,13 @@ describe("Open Glass React Components", () => {
     const windowEl = screen.getByTestId("gpu-window");
 
     expect(card.style.backdropFilter).toBe("none");
-    expect(card.style.background).toBe("rgba(255, 255, 255, 0.03)");
-
     expect(windowEl.style.backdropFilter).toBe("none");
-    expect(windowEl.style.background).toBe("rgba(240, 240, 245, 0.05)");
+
+    // Relative to the fallback literals asserted in the test above, not absolute: the composite
+    // supplies the panel's body colour, so whatever CSS fill remains is opacity the glass loses for
+    // nothing. A panel that kept its fallback fill here is the grey-plastic bug.
+    expect(cssAlpha(card.style.background)).toBeLessThanOrEqual(0.15 * GPU_FILL_CEILING);
+    expect(cssAlpha(windowEl.style.background)).toBeLessThanOrEqual(0.22 * GPU_FILL_CEILING);
   });
 
   it("hands GlassDock, GlassNavbar and GlassButton over to the GPU on the same signal", () => {
@@ -439,11 +458,56 @@ describe("Open Glass React Components", () => {
     const button = screen.getByTestId("gpu-button");
 
     expect(dock.style.backdropFilter).toBe("none");
-    expect(dock.style.background).toBe("rgba(255, 255, 255, 0.04)");
     expect(navbar.style.backdropFilter).toBe("none");
-    expect(navbar.style.background).toBe("rgba(255, 255, 255, 0.03)");
     expect(button.style.backdropFilter).toBe("none");
-    expect(button.style.background).toBe("rgba(255, 255, 255, 0.08)");
+
+    expect(cssAlpha(dock.style.background)).toBeLessThanOrEqual(0.16 * GPU_FILL_CEILING);
+    expect(cssAlpha(navbar.style.background)).toBeLessThanOrEqual(0.14 * GPU_FILL_CEILING);
+    expect(cssAlpha(button.style.background)).toBeLessThanOrEqual(0.22 * GPU_FILL_CEILING);
+  });
+
+  it("attenuates the CSS sheen overlay once the shader is lighting the bevel itself", () => {
+    // The regression this pins: every panel paints a full-bleed white gradient over its own
+    // composited pixels. That gradient is the CSS fallback's only cue that the surface is curved and
+    // lit, but `glass_composite.frag` computes Fresnel, specular and the rim hairline from the real
+    // surface normal — so on the GPU path the gradient is a second, panel-wide light model laid over
+    // a correct one, and at full strength it washes the glass toward opaque grey. It attenuates
+    // rather than vanishing, because the shader never sees the panel's own chrome (titlebar, dock
+    // icons) which is drawn above the canvas rather than captured below it.
+    const sheenAlphas = (el: HTMLElement): number[] => {
+      const overlay = el.querySelector<HTMLElement>(":scope > div[style*='inset']");
+      if (!overlay) throw new Error("no sheen overlay found");
+      const background = overlay.style.background || overlay.style.backgroundImage;
+      return [...background.matchAll(/rgba\([^)]*?,\s*([\d.]+)\s*\)/g)].map((m) => Number(m[1]));
+    };
+
+    const { unmount } = render(
+      <GlassContext.Provider
+        value={mockContext({ hasBackgroundSource: true, isRenderReady: false })}
+      >
+        <GlassDock items={dockItems} data-testid="sheen-fallback-dock" />
+      </GlassContext.Provider>,
+    );
+    const fallback = sheenAlphas(screen.getByTestId("sheen-fallback-dock"));
+    unmount();
+
+    render(
+      <GlassContext.Provider
+        value={mockContext({ hasBackgroundSource: true, isRenderReady: true })}
+      >
+        <GlassDock items={dockItems} data-testid="sheen-gpu-dock" />
+      </GlassContext.Provider>,
+    );
+    const gpu = sheenAlphas(screen.getByTestId("sheen-gpu-dock"));
+
+    expect(fallback.length).toBeGreaterThan(0);
+    expect(gpu).toHaveLength(fallback.length);
+    expect(Math.max(...fallback)).toBeGreaterThan(0.2);
+
+    for (const [index, alpha] of gpu.entries()) {
+      expect(alpha).toBeLessThan(fallback[index]);
+      expect(alpha).toBeGreaterThan(0);
+    }
   });
 
   it("keeps the dock, navbar and button on CSS glass with no provider at all", () => {

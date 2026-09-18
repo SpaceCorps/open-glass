@@ -9,6 +9,7 @@ import React, {
 import type { OpticalParams } from "@open-glass/core";
 import { GlassContext } from "../context/GlassContext";
 import { useGlassElement } from "../hooks/useGlassElement";
+import { glassBorder } from "./surfaceStyles";
 
 export interface GlassButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   children?: ReactNode;
@@ -90,11 +91,11 @@ export const GlassButton = forwardRef<HTMLButtonElement, GlassButtonProps>(
           gap: "8px",
           padding: "0.625rem 1.25rem",
           borderRadius: `${cornerRadius}px`,
-          border: "1px solid rgba(255, 255, 255, 0.35)",
+          border: glassBorder(isRenderReady, 0.35),
           background: isRenderReady
             ? variant === "primary"
-              ? "rgba(255, 255, 255, 0.08)"
-              : "rgba(255, 255, 255, 0.04)"
+              ? "rgba(255, 255, 255, 0.05)"
+              : "rgba(255, 255, 255, 0.02)"
             : variant === "primary"
               ? "rgba(255, 255, 255, 0.22)"
               : "rgba(255, 255, 255, 0.12)",
