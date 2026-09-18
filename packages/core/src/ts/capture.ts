@@ -1,7 +1,13 @@
 export interface DomCapturePipelineOptions {
   /** Target frame rate for DOM rasterization. Defaults to 30. */
   fps?: number;
-  /** Scale factor for rasterization resolution. Defaults to 1. */
+  /**
+   * Scale factor for rasterization resolution. Defaults to `window.devicePixelRatio` capped at 2.
+   *
+   * The raster is the backdrop the glass refracts, so capturing it at CSS resolution and then
+   * sampling it into a retina drawing buffer throws away half the detail the panel could have
+   * shown — visible as soft, slightly smeared text behind the glass.
+   */
   scale?: number;
   /** Notified every time a capture attempt throws, with the running failure count. */
   onError?: (error: unknown, failureCount: number) => void;
@@ -11,8 +17,150 @@ export interface DomCapturePipelineOptions {
   maxBackoffMs?: number;
 }
 
+/** Upper bound on the capture scale, mirroring the renderer's own `MAX_PIXEL_RATIO`. */
+export const MAX_CAPTURE_SCALE = 2;
+
+/** The default capture scale: the display's pixel ratio, capped, and 1 outside a browser. */
+export function defaultCaptureScale(): number {
+  const ratio = typeof window !== "undefined" ? window.devicePixelRatio : undefined;
+  // An explicit zero/NaN check, not `??`: a mocked window can report 0, which is defined.
+  return ratio && ratio > 0 ? Math.min(ratio, MAX_CAPTURE_SCALE) : 1;
+}
+
 export const XHTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 export const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+/** One ancestor's painted background, positioned relative to the captured element. */
+export interface BackdropLayer {
+  /** The computed `background-image`, or `"none"`. */
+  image: string;
+  /** The computed `background-color`. */
+  color: string;
+  /** Offset and size of the painting ancestor's border box, relative to the capture's top-left. */
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** Everything a rasterized backdrop needs that the captured subtree itself does not carry. */
+export interface BackdropBase {
+  /** Painting ancestors, back to front — paint in array order. */
+  layers: BackdropLayer[];
+  /** The opaque colour under them all. */
+  baseColor: string;
+}
+
+/** The alpha channel of a computed `background-color`, or 0 for `transparent`. */
+export function parseCssAlpha(color: string): number {
+  if (!color || color === "transparent") return 0;
+  const match = /^rgba?\(([^)]+)\)$/.exec(color.trim());
+  if (!match) return 1; // a keyword or hex the browser did not normalize: assume opaque
+  // Both serializations, because which one `getComputedStyle` returns depends on the engine:
+  // legacy `rgba(r, g, b, a)` and modern `rgb(r g b / a)`. Pulling the numbers out rather than
+  // splitting on a separator handles either, and the percentage form of the alpha as well.
+  const numbers = match[1].match(/-?[\d.]+%?/g);
+  if (!numbers || numbers.length < 4) return 1; // three components: no alpha, so opaque
+  const alpha = numbers[3];
+  const value = alpha.endsWith("%") ? Number(alpha.slice(0, -1)) / 100 : Number(alpha);
+  return Number.isFinite(value) ? Math.min(Math.max(value, 0), 1) : 1;
+}
+
+/**
+ * Reconstruct what the compositor paints *behind* the captured subtree.
+ *
+ * The capture rasterizes one DOM subtree through `foreignObject`, which paints only that subtree.
+ * Everything outside it is absent, and every pixel the subtree does not cover comes back
+ * transparent. But the shader samples the backdrop's `.rgb` with no alpha to composite against, so
+ * a transparent pixel reads as *opaque whatever-RGB-happens-to-be-there*. The playground captures an
+ * element that is `rgba(10, 12, 24, 0.4)` sitting on an ancestor's purple radial gradient: its raster
+ * is a mostly-transparent near-black, and the glass faithfully refracted a near-black nobody could
+ * see. That is what made every panel read as a dark grey slab on a purple desktop rather than a
+ * window onto it.
+ *
+ * Rather than guessing a flat colour, this walks the ancestor chain and collects each ancestor that
+ * actually paints — `background-color` with any alpha, or a `background-image` such as a gradient —
+ * recording its geometry relative to the capture so the raster can replay the same stack underneath.
+ * A gradient reproduced at its own ancestor's size and offset lands exactly where the compositor put
+ * it, which a single averaged colour never could.
+ *
+ * The walk stops at the first fully opaque `background-color`, since nothing behind it is visible.
+ */
+export function resolveBackdropBase(element: HTMLElement): BackdropBase {
+  const view = element.ownerDocument?.defaultView;
+  const layers: BackdropLayer[] = [];
+  // Opaque black, matching what a browser shows through a fully transparent page.
+  const fallback: BackdropBase = { layers, baseColor: "#000000" };
+  if (!view?.getComputedStyle || !element.getBoundingClientRect) return fallback;
+
+  const origin = element.getBoundingClientRect();
+
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    const style = view.getComputedStyle(node);
+    const image = style.backgroundImage;
+    const color = style.backgroundColor;
+    const alpha = parseCssAlpha(color);
+    const paints = alpha > 0 || (image !== "none" && image !== "");
+
+    if (alpha >= 1 && image === "none") {
+      // Fully opaque and nothing layered on it: this is the floor, and it needs no geometry.
+      return { layers, baseColor: color };
+    }
+
+    if (paints) {
+      const rect = node.getBoundingClientRect();
+      // Unshifted: `layers` is painted back-to-front, and an ancestor is always behind the ones
+      // already collected, so it goes at the front of the list.
+      layers.unshift({
+        image,
+        color,
+        left: rect.left - origin.left,
+        top: rect.top - origin.top,
+        width: rect.width,
+        height: rect.height,
+      });
+    }
+
+    if (alpha >= 1) return { layers, baseColor: color };
+  }
+
+  return fallback;
+}
+
+/** The backdrop layers as absolutely positioned XHTML divs, to sit under the captured subtree. */
+export function backdropLayerMarkup(base: BackdropBase): string {
+  return base.layers
+    .map((layer) => {
+      // Longhands, never the `background` shorthand. A computed `background-image` can be a *list*
+      // ("radial-gradient(...), linear-gradient(...)"), and the shorthand parses a colour followed by
+      // a list as the final layer's colour — so `background: rgba(0,0,0,0) a, b` silently reassigns
+      // which gradient is on top and drops the rest. Here that flipped an opaque warm
+      // `linear-gradient` in front of the purple radial one that was supposed to be the backdrop,
+      // and then the near-transparent element painted over it, which is why reproducing the
+      // ancestor's gradient appeared to do nothing at all.
+      const image = layer.image === "none" ? "" : `background-image:${layer.image};`;
+      // `escapeXmlAttribute`, because a computed gradient carries commas and parentheses and, via
+      // `url(...)`, can carry quotes — any of which would otherwise break the XML parse and blank
+      // the entire raster rather than just this layer.
+      const style = escapeXmlAttribute(
+        `position:absolute;left:${layer.left}px;top:${layer.top}px;` +
+          `width:${layer.width}px;height:${layer.height}px;` +
+          `background-color:${layer.color};${image}`,
+      );
+      return `<div xmlns="${XHTML_NAMESPACE}" style="${style}"></div>`;
+    })
+    .join("");
+}
+
+/** XML-escapes an attribute value. */
+export function escapeXmlAttribute(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
 
 /**
  * Ensure a serialized HTML root carries the XHTML namespace so it paints inside `foreignObject`.
@@ -49,6 +197,14 @@ export function ensureXhtmlNamespace(serialized: string): string {
  * Real-time DOM rasterization pipeline that captures HTML subtrees
  * into GPU-ready canvas or image bitmap textures via SVG ForeignObject.
  */
+/** A captured raster's source rect, in viewport CSS pixels. */
+export interface CaptureRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export class DomCapturePipeline {
   private target: HTMLElement | null = null;
   private dirty = true;
@@ -65,16 +221,28 @@ export class DomCapturePipeline {
   private consecutiveFailures = 0;
   private nextRetryTime = 0;
   private lastError: unknown = null;
+  private lastRect: CaptureRect | null = null;
 
   constructor(element?: HTMLElement | null, options: DomCapturePipelineOptions = {}) {
     this.fps = Math.max(1, options.fps ?? 30);
-    this.scale = options.scale ?? 1;
+    this.scale = options.scale && options.scale > 0 ? options.scale : defaultCaptureScale();
     this.onError = options.onError;
     this.maxFailures = Math.max(1, options.maxFailures ?? 5);
     this.maxBackoffMs = Math.max(0, options.maxBackoffMs ?? 5000);
     if (element) {
       this.attach(element);
     }
+  }
+
+  /**
+   * Where the most recent successful capture's raster came from, in viewport CSS pixels.
+   *
+   * The renderer needs this to place the backdrop texture: the raster covers the target element's
+   * rect, not the whole canvas, and sampling it as though it were full-canvas stretches an
+   * arbitrary sub-region of the page across every panel. `null` before the first success.
+   */
+  get lastCaptureRect(): CaptureRect | null {
+    return this.lastRect;
   }
 
   /**
@@ -171,6 +339,7 @@ export class DomCapturePipeline {
       this.resizeObserver = null;
     }
     this.target = null;
+    this.lastRect = null;
   }
 
   /**
@@ -196,10 +365,17 @@ export class DomCapturePipeline {
   /**
    * Build the SVG wrapper markup that rasterizes an HTML subtree via `foreignObject`.
    */
-  buildSvgMarkup(element: HTMLElement, width: number, height: number): string {
+  buildSvgMarkup(element: HTMLElement, width: number, height: number, base?: BackdropBase): string {
     const serializer = new XMLSerializer();
     const serialized = ensureXhtmlNamespace(serializer.serializeToString(element));
-    return `<svg xmlns="${SVG_NAMESPACE}" width="${width}" height="${height}"><foreignObject width="100%" height="100%">${serialized}</foreignObject></svg>`;
+    // The layers are absolutely positioned against the foreignObject's own box, so they need a
+    // positioned, full-size root to resolve against; the subtree then paints over them in document
+    // order. `base` is optional so a caller (and the existing tests) can ask for the bare subtree.
+    const layers = base ? backdropLayerMarkup(base) : "";
+    const body = layers
+      ? `<div xmlns="${XHTML_NAMESPACE}" style="position:relative;width:${width}px;height:${height}px;">${layers}${serialized}</div>`
+      : serialized;
+    return `<svg xmlns="${SVG_NAMESPACE}" width="${width}" height="${height}"><foreignObject width="100%" height="100%">${body}</foreignObject></svg>`;
   }
 
   /**
@@ -208,12 +384,20 @@ export class DomCapturePipeline {
   async captureElement(
     element: HTMLElement,
   ): Promise<HTMLCanvasElement | OffscreenCanvas | ImageBitmap> {
-    const rect = element.getBoundingClientRect?.() ?? { width: 300, height: 150 };
-    const width = Math.max(1, Math.round((rect.width || element.clientWidth || 300) * this.scale));
-    const height = Math.max(
-      1,
-      Math.round((rect.height || element.clientHeight || 150) * this.scale),
-    );
+    const rect = element.getBoundingClientRect?.() ?? { x: 0, y: 0, width: 300, height: 150 };
+    const cssWidth = rect.width || element.clientWidth || 300;
+    const cssHeight = rect.height || element.clientHeight || 150;
+    const width = Math.max(1, Math.round(cssWidth * this.scale));
+    const height = Math.max(1, Math.round(cssHeight * this.scale));
+
+    // Recorded before the raster is attempted so a caller that reads it after a *successful*
+    // capture always sees that capture's own geometry, never the previous frame's.
+    this.lastRect = {
+      x: rect.x ?? 0,
+      y: rect.y ?? 0,
+      width: cssWidth,
+      height: cssHeight,
+    };
 
     if (typeof XMLSerializer === "undefined") {
       // Non-browser or fallback environment
@@ -231,7 +415,13 @@ export class DomCapturePipeline {
       throw new Error("[open-glass] XMLSerializer is not available in this environment.");
     }
 
-    const svg = this.buildSvgMarkup(element, width, height);
+    // Resolved from the live DOM, before the async raster: by the time `img.onload` fires the layout
+    // may have moved on, and a backdrop from a different frame is worse than none.
+    const base = resolveBackdropBase(element);
+    // In CSS pixels: the layer geometry above is CSS-pixel measurements from
+    // `getBoundingClientRect`, so the SVG's coordinate system has to match. `drawImage` below scales
+    // the result up to the device-pixel canvas.
+    const svg = this.buildSvgMarkup(element, cssWidth, cssHeight, base);
 
     return new Promise((resolve, reject) => {
       if (typeof Image === "undefined") {
@@ -272,6 +462,12 @@ export class DomCapturePipeline {
               | OffscreenCanvasRenderingContext2D
               | null;
             if (ctx) {
+              // Under the raster, not over it: the foreignObject image is transparent wherever the
+              // subtree does not paint, and the shader reads `.rgb` with no alpha to composite
+              // against. Without this base the glass refracts whatever RGB happens to sit under a
+              // near-zero alpha — for the playground, a near-black the user never actually sees.
+              ctx.fillStyle = base.baseColor;
+              ctx.fillRect(0, 0, width, height);
               ctx.drawImage(img as any, 0, 0, width, height);
             }
             settled = true;
@@ -418,6 +614,7 @@ export class DomCapturePipeline {
     this.detach();
     this.dirty = false;
     this.cachedResult = null;
+    this.lastRect = null;
     this.resetFailures();
   }
 }
