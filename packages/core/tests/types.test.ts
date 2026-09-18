@@ -7,13 +7,17 @@ describe("packages/core types and defaults", () => {
     expect(DEFAULT_OPTICAL_PARAMS.ior).toBeCloseTo(1.52); // Crown glass
     expect(DEFAULT_OPTICAL_PARAMS.blurRadius).toBe(16);
     expect(DEFAULT_OPTICAL_PARAMS.dispersion).toBe(0.04);
-    expect(DEFAULT_OPTICAL_PARAMS.rimPower).toBe(3.5);
+    expect(DEFAULT_OPTICAL_PARAMS.rimPower).toBe(2.0);
     expect(DEFAULT_OPTICAL_PARAMS.sheenIntensity).toBe(0.75);
     expect(DEFAULT_OPTICAL_PARAMS.roughness).toBe(0.03);
-    // Matches the `saturate(180%)` in every CSS `backdrop-filter` fallback literal, so dropping the
-    // fallback for the GPU composite does not visibly desaturate the panel.
-    expect(DEFAULT_OPTICAL_PARAMS.saturation).toBe(1.8);
-    expect(DEFAULT_OPTICAL_PARAMS.tintColor).toEqual([1.0, 1.0, 1.0, 0.12]);
+    // Deliberately nowhere near the `saturate(180%)` of the CSS fallback: real glass transmits the
+    // backdrop's chroma rather than amplifying it, so the composite stays close to 1.0. Kept in
+    // lockstep with `OpticalParams::default()` in `optical/physics.rs`.
+    expect(DEFAULT_OPTICAL_PARAMS.saturation).toBeGreaterThan(1.0);
+    expect(DEFAULT_OPTICAL_PARAMS.saturation).toBeLessThan(1.25);
+    // A cool near-white at low strength, not 12% pure white — that much neutral tint is what made
+    // the panel read as grey plastic.
+    expect(DEFAULT_OPTICAL_PARAMS.tintColor[3]).toBeLessThanOrEqual(0.06);
   });
 
   it("allows customizing partial optical parameters", () => {

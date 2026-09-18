@@ -34,16 +34,29 @@ impl Default for OpticalParams {
             ior: 1.52,
             blur_radius: 16.0,
             dispersion: 0.04,
-            rim_power: 3.5,
+            // The Fresnel term is `(1 - normal_z)^rim_power` over a bevel whose normal sweeps a
+            // quarter circle, so this is what sets the *width* of the lit rim, not just its
+            // falloff. 2.0 gives the few-pixel bright edge the reference capture shows; the old 3.5
+            // was tuned against a shader that applied Fresnel across the whole panel.
+            rim_power: 2.0,
             sheen_intensity: 0.75,
-            light_angle: std::f32::consts::FRAC_PI_4, // 45 degrees
+            light_angle: std::f32::consts::FRAC_PI_2, // straight up: macOS lights its glass from above
             roughness: 0.03,
-            // 1.8 is exactly the `saturate(180%)` every CSS `backdrop-filter` fallback literal in
-            // `packages/react` uses, so the CSS-to-GPU handover is chroma-neutral by construction.
-            // Without it the composite is strictly *less* saturated than the fallback it replaces:
-            // `tint_color` mixes 12% white in and the blur chain averages chroma out.
-            saturation: 1.8,
-            tint_color: [1.0, 1.0, 1.0, 0.12],
+            // Real glass is not a saturation booster. The reference capture reads rgb(83, 140, 196)
+            // of wallpaper as rgb(67, 122, 173) through the glass — the hue is preserved and the
+            // chroma is very slightly *reduced*, not multiplied by 1.8.
+            //
+            // The old 1.8 existed to cancel two defects that no longer exist: the composite tinted
+            // toward white *before* saturating, and it added a panel-wide sheen floor on top. With
+            // the tint applied after the chroma scale and the light terms confined to the rim, the
+            // backdrop's own colour already survives, and 1.8 on top of it reads as a lurid
+            // over-vivid panel rather than glass. 1.12 keeps the slight lift that a real refractive
+            // slab gives without inventing colour.
+            saturation: 1.12,
+            // A cool near-white at low strength. macOS glass over a dark backdrop lightens slightly
+            // and stays neutral-cool; 0.12 of pure white was enough to visibly grey out a saturated
+            // backdrop, which is the single largest contributor to the flat look this replaces.
+            tint_color: [0.96, 0.98, 1.0, 0.05],
         }
     }
 }
@@ -373,9 +386,17 @@ mod tests {
     }
 
     #[test]
-    fn test_default_saturation_matches_the_css_fallback() {
-        // The CSS literals this replaces are `saturate(180%)`, so the handover is chroma-neutral.
-        assert!((OpticalParams::default().saturation - 1.8).abs() < 1e-6);
+    fn test_default_saturation_transmits_rather_than_amplifies() {
+        // Deliberately far below the `saturate(180%)` of the CSS fallback: the reference capture
+        // shows real glass passing the backdrop's chroma through near-unchanged, so a large boost
+        // here is a visible departure from the target, not a match for it. Kept above 1.0 for the
+        // slight lift a refractive slab does give.
+        let saturation = OpticalParams::default().saturation;
+        assert!(
+            (1.0..1.25).contains(&saturation),
+            "default saturation {saturation} is outside the near-transmissive range the Liquid \
+             Glass composite is calibrated for"
+        );
     }
 
     #[test]

@@ -387,22 +387,34 @@ fn the_panel_refracts_the_backdrop_beneath_it() {
     }
 }
 
+/// Chroma boost applied by this test, chosen to be well clear of the shipping default.
+///
+/// Deliberately *not* `OpticalParams::default().saturation`. This test exists to prove the uniform is
+/// plumbed through, which is a question about wiring and not about tuning; pinning it to the default
+/// made a look change (1.8 to the near-transmissive 1.12 the Liquid Glass composite ships) fail a
+/// wiring test, which tells nobody anything useful. A value this far from neutral produces a chroma
+/// change no driver variance can swallow, whatever the default happens to be.
+const SATURATION_PROBE: f32 = 2.4;
+
 /// The `saturation` field must actually reach `glass_composite.frag`'s `u_saturation`.
 ///
-/// Differential rather than absolute, so it cannot pass vacuously and needs no magic number: the same
-/// backdrop and quad are rendered twice, once at `saturation: 1.0` (the neutral pass-through) and once
-/// at the 1.8 default, and the composited chroma has to grow. It fails if the uniform location is never
-/// resolved, if it is never uploaded per quad, if the TS-to-Rust `add_quad` argument order swaps
-/// saturation for a tint channel, or if a future edit drops the `mix` from the shader — none of which
-/// the absolute floor in [`the_panel_refracts_the_backdrop_beneath_it`] would distinguish from a driver
-/// difference.
+/// Differential rather than absolute, so it cannot pass vacuously and needs no magic threshold on the
+/// pixel values themselves: the same backdrop and quad are rendered twice, once at `saturation: 1.0`
+/// (the neutral pass-through) and once at [`SATURATION_PROBE`], and the composited chroma has to grow
+/// substantially. It fails if the uniform location is never resolved, if it is never uploaded per quad,
+/// if the TS-to-Rust `add_quad` argument order swaps saturation for a tint channel, or if a future edit
+/// drops the `mix` from the shader — none of which the absolute floor in
+/// [`the_panel_refracts_the_backdrop_beneath_it`] would distinguish from a driver difference.
 #[wasm_bindgen_test]
 fn the_saturation_term_reaches_the_composite() {
     let neutral = render_backdrop_with(OpticalParams {
         saturation: 1.0,
         ..OpticalParams::default()
     });
-    let boosted = render_backdrop_with(OpticalParams::default());
+    let boosted = render_backdrop_with(OpticalParams {
+        saturation: SATURATION_PROBE,
+        ..OpticalParams::default()
+    });
 
     let (qx, qy) = (WIDTH / 4, HEIGHT / 4);
     let neutral_red = dom_pixel(&neutral, qx, qy);
@@ -418,24 +430,55 @@ fn the_saturation_term_reaches_the_composite() {
     );
     assert!(
         f64::from(boosted_spread) >= f64::from(neutral_spread) * 1.3,
-        "saturation 1.8 gave a channel spread of {boosted_spread} ({boosted_red:?}) against \
-         {neutral_spread} at saturation 1.0 ({neutral_red:?}); the default is 1.8, so u_saturation is \
-         either not uploaded or not applied"
+        "saturation {SATURATION_PROBE} gave a channel spread of {boosted_spread} ({boosted_red:?}) \
+         against {neutral_spread} at saturation 1.0 ({neutral_red:?}); u_saturation is either not \
+         uploaded or not applied"
     );
+}
+
+/// The shipping default must transmit the backdrop's colour rather than amplify it.
+///
+/// The companion to [`the_saturation_term_reaches_the_composite`]: that one proves the knob is wired,
+/// this one pins where the knob is set. Separating them is the point — the reference capture of real
+/// Tahoe glass shows a backdrop passing through with its chroma near-intact, so a default that
+/// noticeably boosts it is a regression in the look even though the wiring is perfect. Measured at the
+/// composite rather than on the struct so a shader edit that reintroduces a chroma boost downstream of
+/// `u_saturation` is caught too.
+#[wasm_bindgen_test]
+fn the_default_composite_transmits_chroma_rather_than_amplifying_it() {
+    let neutral = render_backdrop_with(OpticalParams {
+        saturation: 1.0,
+        ..OpticalParams::default()
+    });
+    let shipped = render_backdrop_with(OpticalParams::default());
+
+    let (qx, qy) = (WIDTH / 4, HEIGHT / 4);
+    let neutral_pixel = dom_pixel(&neutral, qx, qy);
+    let shipped_pixel = dom_pixel(&shipped, qx, qy);
+
+    let neutral_spread = f64::from(channel_spread(neutral_pixel));
+    let shipped_spread = f64::from(channel_spread(shipped_pixel));
     assert!(
-        OpticalParams::default().saturation > 1.0,
-        "this test assumes the default boosts chroma; a default of \
-         {} makes it vacuous",
-        OpticalParams::default().saturation
+        neutral_spread > 0.0,
+        "the neutral pass read {neutral_pixel:?}, a perfectly grey pixel — the backdrop is not \
+         reaching the composite, so this ratio is meaningless"
+    );
+
+    let ratio = shipped_spread / neutral_spread;
+    assert!(
+        (0.95..1.25).contains(&ratio),
+        "the default composite multiplied the backdrop's chroma by {ratio:.2} \
+         ({shipped_pixel:?} against {neutral_pixel:?} at saturation 1.0); real glass transmits \
+         colour, and anything much past 1.2 reads as a lurid over-vivid panel rather than a window"
     );
 }
 
 /// A renderer that was never handed a backdrop must draw nothing.
 ///
-/// `glass_composite.frag` writes `alpha = 1.0` across the whole rounded-box SDF and adds a
-/// backdrop-independent sheen floor, so compositing over the 1x1 transparent seed that
-/// `create_background_texture` allocates yields a *constant opaque* colour — a grey rectangle hiding
-/// the DOM behind it, which is worse than the CSS fallback it replaces. `render()` therefore skips the
+/// `glass_composite.frag` writes `alpha = 1.0` across the whole rounded-box SDF, so compositing over
+/// the 1x1 transparent seed that `create_background_texture` allocates yields a *constant opaque*
+/// colour — the tint and the rim light over a black backdrop, i.e. a dark rectangle hiding the DOM
+/// behind it, which is worse than the CSS fallback it replaces. `render()` therefore skips the
 /// composite entirely until an upload has succeeded, and that is what this pins.
 #[wasm_bindgen_test]
 fn no_backdrop_means_a_transparent_canvas() {
