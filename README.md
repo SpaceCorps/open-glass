@@ -1,5 +1,7 @@
 # open-glass
 
+**[Live playground](https://spacecorps.github.io/open-glass/)** · **[Repository](https://github.com/SpaceCorps/open-glass)**
+
 Apple Glass UI for the web. A React component library that renders frosted glass, backed by a Rust/WebAssembly optical core that refracts the live DOM on the GPU with dual-Kawase blur, dual-surface Snell's-law refraction through a volumetric glass slab and chromatic dispersion — and falls back to CSS `backdrop-filter` wherever that pipeline cannot come up.
 
 ## Project Status
@@ -141,9 +143,4 @@ section honest: describe what the code does now, and put anything unbuilt under 
 
 ## License
 
-Dual-licensed under either of
-
-- Apache License, Version 2.0 ([./LICENSE-APACHE](./LICENSE-APACHE))
-- MIT License ([./LICENSE-MIT](./LICENSE-MIT))
-
-at your option.
+MIT License ([./LICENSE](./LICENSE)).
