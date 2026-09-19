@@ -278,6 +278,84 @@ describe("GlassProvider quad geometry", () => {
     expect(quads[0].y).toBe(200);
   });
 
+  it("scales quad geometry and the drawing buffer by the device pixel ratio", async () => {
+    const original = window.devicePixelRatio;
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 2 });
+    try {
+      const engine = mockEngine();
+      const { tick } = await renderWithGeometry(engine);
+      await tick();
+
+      // The canvas is stretched over an 800x600 container by CSS, so at 2x the drawing buffer has to
+      // be 1600x1200 — sizing it in CSS pixels renders the glass at half resolution and upscales it.
+      expect(engine.resize).toHaveBeenLastCalledWith(1600, 1200);
+
+      // Quads are consumed against that buffer, so the same factor applies to every measurement:
+      // container-relative (80, 40, 40x30) at 1x becomes (160, 80, 80x60) here.
+      const quads = lastQuads(engine);
+      expect(quads[0].x).toBe(160);
+      expect(quads[0].y).toBe(80);
+      expect(quads[0].width).toBe(80);
+      expect(quads[0].height).toBe(60);
+      // A radius left in CSS pixels would round the corners at half their intended size.
+      expect(quads[0].cornerRadius).toBe(36);
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: original });
+    }
+  });
+
+  it("does not compound the scaled corner radius across frames", async () => {
+    const original = window.devicePixelRatio;
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 2 });
+    try {
+      const engine = mockEngine();
+      const { tick } = await renderWithGeometry(engine);
+
+      // `syncGeometry` writes its result back into the stored descriptor, so a radius scaled in place
+      // would double on every frame (36, then 72, then 144). It has to stay put no matter how many
+      // frames run.
+      await tick();
+      expect(lastQuads(engine)[0].cornerRadius).toBe(36);
+      await tick();
+      expect(lastQuads(engine)[0].cornerRadius).toBe(36);
+      await tick();
+      expect(lastQuads(engine)[0].cornerRadius).toBe(36);
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: original });
+    }
+  });
+
+  it("honours an explicit config.pixelRatio over the display's own", async () => {
+    const original = window.devicePixelRatio;
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 3 });
+    try {
+      const engine = mockEngine();
+      vi.spyOn(core, "createGlassEngine").mockResolvedValue(engine as unknown as core.GlassEngine);
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+        function (this: Element) {
+          return this.classList.contains("open-glass-container")
+            ? domRect(0, 0, 800, 600)
+            : domRect(0, 0, 0, 0);
+        },
+      );
+      stubAnimationFrames();
+
+      await act(async () => {
+        render(
+          <GlassProvider config={{ pixelRatio: 2 }}>
+            <p>content</p>
+          </GlassProvider>,
+        );
+      });
+
+      // Capping the ratio is how a caller trades sharpness for fill rate, so the override decides the
+      // buffer: neither the 3x display (2400x1800) nor the unscaled CSS size (800x600) may win.
+      expect(engine.resize).toHaveBeenLastCalledWith(1600, 1200);
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: original });
+    }
+  });
+
   it("hands out a stable context value across unrelated parent re-renders", async () => {
     const engine = mockEngine();
     vi.spyOn(core, "createGlassEngine").mockResolvedValue(engine as unknown as core.GlassEngine);

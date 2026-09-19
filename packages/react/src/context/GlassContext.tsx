@@ -122,6 +122,11 @@ export const GlassProvider: React.FC<GlassProviderProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  // Read through a ref so the render loop, which is set up once per engine, always sees the current
+  // value: `config` is a new object on most parent renders, and the loop must not be torn down and
+  // rebuilt just because a caller passed an inline object literal.
+  const pixelRatioRef = useRef(config?.pixelRatio);
+  pixelRatioRef.current = config?.pixelRatio;
   const [engine, setEngine] = useState<GlassEngine | null>(null);
   const elementsRef = useRef<Map<string | number, RegisteredElement>>(new Map());
   const rafRef = useRef<number | null>(null);
@@ -155,6 +160,23 @@ export const GlassProvider: React.FC<GlassProviderProps> = ({
     onCaptureErrorRef.current?.(err);
   }, []);
 
+  /**
+   * Device pixels per CSS pixel for the glass canvas.
+   *
+   * `config.pixelRatio` overrides the display's own value, which is what lets a caller trade sharpness
+   * for fill rate (or pin the ratio in a screenshot test). A non-finite or non-positive override is
+   * ignored rather than honoured — it would collapse the drawing buffer to nothing — and the fallback
+   * is 1 both for a bad `devicePixelRatio` and for a non-browser environment.
+   */
+  const pixelRatio = useCallback(() => {
+    const override = pixelRatioRef.current;
+    if (typeof override === "number" && Number.isFinite(override) && override > 0) {
+      return override;
+    }
+    const ratio = typeof window !== "undefined" ? window.devicePixelRatio : 1;
+    return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+  }, []);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -168,9 +190,14 @@ export const GlassProvider: React.FC<GlassProviderProps> = ({
       // defined number, so `??` would never fire and the canvas would stay 0x0 forever.
       const width = rect && rect.width > 0 ? rect.width : window.innerWidth;
       const height = rect && rect.height > 0 ? rect.height : window.innerHeight;
+      // The canvas is stretched over the container by CSS (`width: 100%`), so these are CSS pixels,
+      // while `engine.resize` sizes the *drawing buffer*. Multiplying by the pixel ratio here is what
+      // makes the two agree: without it a 2x display rendered the glass at half resolution and let the
+      // compositor upscale it, which reads as soft edges that shimmer while a panel moves.
+      const ratio = pixelRatio();
       return {
-        width: Math.max(1, Math.round(width)),
-        height: Math.max(1, Math.round(height)),
+        width: Math.max(1, Math.round(width * ratio)),
+        height: Math.max(1, Math.round(height * ratio)),
       };
     };
 
@@ -207,9 +234,28 @@ export const GlassProvider: React.FC<GlassProviderProps> = ({
 
     window.addEventListener("resize", handleResize);
 
+    // Moving the window to a display with a different pixel ratio, or zooming the page, changes the
+    // ratio without changing the container's CSS size — so neither the ResizeObserver nor the `resize`
+    // event necessarily fires, and the buffer would keep the old resolution. A `resolution` media query
+    // is the one thing that does notify. It has to be re-armed after each change because it matches a
+    // single ratio; re-reading `pixelRatio()` inside the handler picks up the new one.
+    let ratioQuery: MediaQueryList | null = null;
+    const onRatioChange = () => {
+      handleResize();
+      watchRatio();
+    };
+    const watchRatio = () => {
+      if (typeof window.matchMedia !== "function") return;
+      ratioQuery?.removeEventListener("change", onRatioChange);
+      ratioQuery = window.matchMedia(`(resolution: ${pixelRatio()}dppx)`);
+      ratioQuery.addEventListener("change", onRatioChange);
+    };
+    watchRatio();
+
     return () => {
       active = false;
       resizeObserver?.disconnect();
+      ratioQuery?.removeEventListener("change", onRatioChange);
       window.removeEventListener("resize", handleResize);
       if (activeEngine) {
         activeEngine.destroy();
@@ -224,6 +270,10 @@ export const GlassProvider: React.FC<GlassProviderProps> = ({
     (element: HTMLElement) => {
       const pipeline: DomCapturePipeline = new DomCapturePipeline(element, {
         fps: captureFpsRef.current,
+        // The raster is drawn into a band canvas sized in drawing-buffer pixels and then sampled by the
+        // blur chain, so capturing at CSS size would leave the backdrop at 1x behind a 2x composite —
+        // the refracted content would stay soft even though the panel's own edges sharpened.
+        scale: pixelRatio(),
         onError: (err, failureCount) => {
           if (failureCount === 1 || pipeline.isFailing) {
             reportCaptureError(err);
@@ -232,7 +282,7 @@ export const GlassProvider: React.FC<GlassProviderProps> = ({
       });
       return pipeline;
     },
-    [reportCaptureError],
+    [reportCaptureError, pixelRatio],
   );
 
   /** `capturePipeline` exposes the first layer's pipeline; recompute it whenever the set changes. */
@@ -349,26 +399,31 @@ export const GlassProvider: React.FC<GlassProviderProps> = ({
      */
     const syncGeometry = () => {
       const containerRect = containerRef.current?.getBoundingClientRect();
+      // `getBoundingClientRect` speaks CSS pixels; quad rects, layer rects and `cornerRadius` are all
+      // consumed against the drawing buffer (`BackdropLayerRect` says so in as many words, and
+      // `normalized_glass_bounds` divides by the buffer's width and height). Scale once, here, so the
+      // conversion lives at the single point where DOM measurements enter the renderer.
+      const ratio = pixelRatio();
       for (const entry of elementsRef.current.values()) {
         const element = entry.element;
         if (!element || !element.isConnected) continue;
         const rect = element.getBoundingClientRect();
         entry.descriptor = {
           ...entry.descriptor,
-          x: rect.left - (containerRect?.left ?? 0),
-          y: rect.top - (containerRect?.top ?? 0),
-          width: rect.width,
-          height: rect.height,
+          x: (rect.left - (containerRect?.left ?? 0)) * ratio,
+          y: (rect.top - (containerRect?.top ?? 0)) * ratio,
+          width: rect.width * ratio,
+          height: rect.height * ratio,
         };
       }
       for (const [element, layer] of layersRef.current) {
         if (!element.isConnected) continue;
         const rect = element.getBoundingClientRect();
         layer.rect = {
-          x: rect.left - (containerRect?.left ?? 0),
-          y: rect.top - (containerRect?.top ?? 0),
-          width: rect.width,
-          height: rect.height,
+          x: (rect.left - (containerRect?.left ?? 0)) * ratio,
+          y: (rect.top - (containerRect?.top ?? 0)) * ratio,
+          width: rect.width * ratio,
+          height: rect.height * ratio,
         };
       }
     };
@@ -492,7 +547,15 @@ export const GlassProvider: React.FC<GlassProviderProps> = ({
         setHasBackgroundSource((previous) => (previous ? false : previous));
       }
 
-      const quads = Array.from(elementsRef.current.values(), (entry) => entry.descriptor);
+      // `cornerRadius` is scaled here rather than in `syncGeometry`, which writes its result back into
+      // the stored descriptor: multiplying a persisted field by the ratio every frame would compound it
+      // (4x on the second frame, 8x on the third). The rects are safe there because each frame
+      // recomputes them from a fresh `getBoundingClientRect`, but the radius has no such source.
+      const ratio = pixelRatio();
+      const quads = Array.from(elementsRef.current.values(), (entry) => ({
+        ...entry.descriptor,
+        cornerRadius: entry.descriptor.cornerRadius * ratio,
+      }));
       engine.updateQuads(quads);
       engine.render();
 
@@ -511,7 +574,7 @@ export const GlassProvider: React.FC<GlassProviderProps> = ({
         rafRef.current = null;
       }
     };
-  }, [engine, captureUnderlying, reportCaptureError]);
+  }, [engine, captureUnderlying, reportCaptureError, pixelRatio]);
 
   const registerElement = useCallback(
     (descriptor: GlassQuadDescriptor, element?: HTMLElement | null) => {
