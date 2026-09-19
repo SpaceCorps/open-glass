@@ -518,11 +518,7 @@ export const GlassProvider: React.FC<GlassProviderProps> = ({
 
         const target = bandCanvas(band);
         if (!target || !compositeBand(target, members)) return;
-        engine.updateBackdropBand(
-          band,
-          target,
-          bandDepth(members.map((member) => member.depth)),
-        );
+        engine.updateBackdropBand(band, target, bandDepth(members.map((member) => member.depth)));
         bandSignaturesRef.current[band] = signature;
         for (const member of members) {
           member.dirty = false;

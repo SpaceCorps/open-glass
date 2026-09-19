@@ -342,10 +342,12 @@ mod tests {
         let down_scale = wgsl_f32_const(KAWASE_DOWN_WGSL, "KAWASE_STEP_SCALE");
         let up_scale = wgsl_f32_const(KAWASE_UP_WGSL, "KAWASE_STEP_SCALE");
 
-        let down_step =
-            |iteration: u32, blur_radius: f32| (iteration as f32 + 1.0) * (blur_radius * down_scale).max(1.0);
-        let up_step =
-            |iteration: u32, blur_radius: f32| (iteration as f32 + 0.5) * (blur_radius * up_scale).max(1.0);
+        let down_step = |iteration: u32, blur_radius: f32| {
+            (iteration as f32 + 1.0) * (blur_radius * down_scale).max(1.0)
+        };
+        let up_step = |iteration: u32, blur_radius: f32| {
+            (iteration as f32 + 0.5) * (blur_radius * up_scale).max(1.0)
+        };
 
         let levels = 5u32;
         let blur_radius = 16.0f32;

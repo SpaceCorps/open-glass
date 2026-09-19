@@ -436,15 +436,15 @@ describe("GlassProvider depth bands", () => {
 
   /** Container-relative rects for the two layers the tests mount. */
   const stubLayerRects = () => {
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: Element,
-    ) {
-      if (this.classList.contains("open-glass-container")) return domRect(100, 50, 800, 600);
-      const testId = (this as HTMLElement).dataset?.testid;
-      if (testId === "far") return domRect(100, 50, 800, 600);
-      if (testId === "near") return domRect(160, 130, 240, 120);
-      return domRect(0, 0, 0, 0);
-    });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        if (this.classList.contains("open-glass-container")) return domRect(100, 50, 800, 600);
+        const testId = (this as HTMLElement).dataset?.testid;
+        if (testId === "far") return domRect(100, 50, 800, 600);
+        if (testId === "near") return domRect(160, 130, 240, 120);
+        return domRect(0, 0, 0, 0);
+      },
+    );
   };
 
   it("gives the farthest layer the deepest band and releases the bands past the last one", async () => {

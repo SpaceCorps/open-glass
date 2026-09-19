@@ -123,9 +123,7 @@ export const App: React.FC = () => {
         <div style={{ display: "flex", flex: 1, padding: "1.5rem", gap: "1.5rem" }}>
           {/* Main Stage */}
           <main style={{ flex: 1, minWidth: 0 }}>
-            {view === "desktop" && (
-              <DesktopDemo optical={optical} nearBandDepth={nearBandDepth} />
-            )}
+            {view === "desktop" && <DesktopDemo optical={optical} nearBandDepth={nearBandDepth} />}
             {view === "visionos" && <VisionOSDemo optical={optical} />}
             {view === "forms" && <FormsDemo optical={optical} />}
             {view === "components" && (
