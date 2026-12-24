@@ -1,8 +1,12 @@
-# open-glass
+# open-glass: Apple-style liquid glass UI for React and the web
 
-**[Live playground](https://spacecorps.github.io/open-glass/)** · **[Repository](https://github.com/SpaceCorps/open-glass)**
+[![CI](https://github.com/SpaceCorps/open-glass/actions/workflows/ci.yml/badge.svg)](https://github.com/SpaceCorps/open-glass/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange)
 
-Apple Glass UI for the web. A React component library that renders frosted glass, backed by a Rust/WebAssembly optical core that refracts the live DOM on the GPU with dual-Kawase blur, dual-surface Snell's-law refraction through a volumetric glass slab and chromatic dispersion — and falls back to CSS `backdrop-filter` wherever that pipeline cannot come up.
+**[Live playground](https://spacecorps.github.io/open-glass/)** · [Project status](#project-status) · [Getting started](#getting-started) · [Roadmap](#roadmap)
+
+**open-glass brings Apple's glass look to the web.** It is a React component library that renders frosted glass, backed by a Rust/WebAssembly optical core that refracts the live DOM on the GPU with dual-Kawase blur, dual-surface Snell's-law refraction through a volumetric glass slab and chromatic dispersion — and falls back to CSS `backdrop-filter` wherever that pipeline cannot come up.
 
 ## Project Status
 
@@ -35,7 +39,7 @@ The composite bind group's `@binding(0)` layout is fixed, even though nothing bi
 
 - **The backdrop texture is always allocated.** `background_texture` is a plain `WebGlTexture` rather than an `Option`, seeded with a single transparent pixel. `render()` no longer composites over that placeholder — it checks `has_real_background` and clears the canvas instead — but the allocation and the seed upload still happen unconditionally at construction, and the emptiness is tracked by a separate `bool` rather than expressed in the type.
 - **`OpticalParams` do not affect the CSS fallback.** Every component publishes its optical parameters into the glass context, and the playground's `ControlsPanel` lets you edit them and shows the numeric values updating live, but each component's CSS `backdrop-filter` is a hardcoded literal: `blur(20px)` for `GlassCard`, `blur(24px) saturate(180%)` for `GlassNavbar`, `blur(28px) saturate(190%)` for `GlassDock`, `blur(32px) saturate(180%)` for `GlassWindow`, `blur(16px)` for `GlassButton`. Each now switches between its literal and `none` on renderer readiness, which is a choice between two constants, not a parameter being read. The parameters do reach the GPU composite for every quad, so a slider changes the rendered glass once the renderer is ready — and changes nothing at all while the CSS fallback is in charge.
-- **The GPU composite is still less chromatic than the CSS fallback it replaces, though the gap has closed considerably.** All six numbers below come from one capture session over the same 400x130 region of the "System Monitor" window body used by [Plan 00612](plan://00612)'s evidence harness — before and after adding the exposure gain ([Plan 00653](plan://00653)), with the canvas-hidden control included because it is what says the scene did not move:
+- **The GPU composite is still less chromatic than the CSS fallback it replaces, though the gap has closed considerably.** All six numbers below come from one capture session over the same 400x130 region of the "System Monitor" window body used by the evidence harness — before and after adding the exposure gain, with the canvas-hidden control included because it is what says the scene did not move:
 
   | capture                 | mean luma | mean channel spread | σ R / G / B           | edge energy |
   | ----------------------- | --------- | ------------------- | --------------------- | ----------- |
@@ -142,6 +146,13 @@ cargo fmt --all -- --check
 The Roadmap above is the priority order. If you are adding to the README, keep the Project Status
 section honest: describe what the code does now, and put anything unbuilt under Roadmap.
 
+## Related projects
+
+- [SpaceCorps Storybook](https://github.com/SpaceCorps/storybook): the SpaceCorps React design system
+- [Space3d](https://github.com/SpaceCorps/Space3d): cross-platform 3D game engine in Rust
+
+Built by [SpaceCorps](https://spacecorps.tech). More projects: [github.com/SpaceCorps](https://github.com/SpaceCorps).
+
 ## License
 
-MIT License ([./LICENSE](./LICENSE)).
+MIT License ([LICENSE](LICENSE)).
