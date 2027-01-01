@@ -60,7 +60,14 @@ jobs:
 
       # `cargo test` has no WebGL2 driver, so this is the only step that ever compiles the GLSL.
       - name: Run headless WebGL2 shader tests
-        run: cd packages/core && wasm-pack test --headless --chrome
+        working-directory: packages/core
+        run: |
+          # Hosted Linux runners have no hardware GPU. Use Chrome's software WebGL driver.
+          export WASM_BINDGEN_TEST_WEBDRIVER_JSON="$RUNNER_TEMP/webdriver.json"
+          cat > "$WASM_BINDGEN_TEST_WEBDRIVER_JSON" <<'JSON'
+          {"goog:chromeOptions":{"args":["--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"]}}
+          JSON
+          wasm-pack test --headless --chrome
 
       - name: Build packages and apps
         run: pnpm run build
